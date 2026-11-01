@@ -4,7 +4,7 @@ import { useState } from 'react'
 import type { Entry, Category, Settlement } from '../types'
 import { DEFAULT_FIXED_CATEGORIES } from '../types'
 import { computeSettlementSummary } from '../../lib/warikan'
-import { getPeriodRange, isInPeriod } from '../../lib/period'
+import { getPeriodRange, isInPeriod, getPeriodKey } from '../../lib/period'
 
 interface Props {
   entries: Entry[]
@@ -12,14 +12,16 @@ interface Props {
   settlementDay: number
   settlements: Settlement[]
   members: string[]
+  myDisplayName: string
   onToggleSettled: (id: string) => void
   onSettlePeriod: (start: string, end: string, periodKey: string) => void
   onOpenEntry: (entry: Entry) => void
+  onAddSettlement: (fields: Pick<Settlement, 'date' | 'from' | 'to' | 'amount' | 'periodKey'>) => void
   onUpdateSettlement: (id: string, fields: Pick<Settlement, 'date' | 'from' | 'to' | 'amount'>) => void
   onDeleteSettlement: (id: string) => void
 }
 
-export default function WarikanListPage({ entries, categories, settlementDay, settlements, members, onToggleSettled, onSettlePeriod, onOpenEntry, onUpdateSettlement, onDeleteSettlement }: Props) {
+export default function WarikanListPage({ entries, categories, settlementDay, settlements, members, myDisplayName, onToggleSettled, onSettlePeriod, onOpenEntry, onAddSettlement, onUpdateSettlement, onDeleteSettlement }: Props) {
   // 固定費から生成された支出は固定費専用のカテゴリ(f1〜f6)を使うため、通常のカテゴリ一覧と合わせて探す
   const findCategory = (categoryId: string) =>
     categories.find(c => c.id === categoryId) ?? DEFAULT_FIXED_CATEGORIES.find(c => c.id === categoryId)
@@ -28,6 +30,9 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
   const [year, setYear] = useState(today.getFullYear())
   const [month, setMonth] = useState(today.getMonth())
   const [editingSettlement, setEditingSettlement] = useState<Settlement | null>(null)
+  // 手動で受け渡しを記録するときは編集ダイアログを新規作成モードで開く
+  const [creatingSettlement, setCreatingSettlement] = useState(false)
+  const [showAllSettlements, setShowAllSettlements] = useState(false)
   const [editDate, setEditDate] = useState('')
   const [editFrom, setEditFrom] = useState('')
   const [editTo, setEditTo] = useState('')
@@ -54,9 +59,15 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
   // 一度精算した月に、後から未精算の支出が追加された場合に目立たせる
   const isAddOn = settled.length > 0 && unsettled.length > 0
 
-  const periodSettlements = settlements
-    .filter(s => s.periodKey === periodKey)
-    .sort((a, b) => b.date.localeCompare(a.date))
+  // 全期間の精算履歴を、精算期間(月)ごとに新しい順でまとめる
+  const settlementsByPeriod = Object.entries(
+    settlements.reduce<Record<string, Settlement[]>>((acc, s) => {
+      (acc[s.periodKey] ??= []).push(s)
+      return acc
+    }, {})
+  )
+    .sort(([a], [b]) => b.localeCompare(a))
+    .map(([key, items]) => [key, items.sort((a, b) => b.date.localeCompare(a.date))] as const)
 
   const handleSettle = () => {
     if (unsettled.length === 0) return
@@ -72,12 +83,30 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
     setEditAmount(String(s.amount))
   }
 
-  const saveEditSettlement = () => {
-    if (!editingSettlement) return
-    const amount = Number(editAmount)
-    if (!editDate || !editFrom || !editTo || !amount || amount <= 0) return
-    onUpdateSettlement(editingSettlement.id, { date: editDate, from: editFrom, to: editTo, amount })
+  const openCreateSettlement = () => {
+    const pad = (n: number) => String(n).padStart(2, '0')
+    setCreatingSettlement(true)
+    setEditDate(`${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`)
+    setEditFrom(myDisplayName)
+    // 2人のルームなら受け取る人は自動で決まる
+    setEditTo(members.length === 2 ? (members.find(m => m !== myDisplayName) ?? '') : '')
+    setEditAmount('')
+  }
+
+  const closeSettlementDialog = () => {
     setEditingSettlement(null)
+    setCreatingSettlement(false)
+  }
+
+  const canSaveSettlement = !!editDate && !!editFrom && !!editTo && editFrom !== editTo && Number(editAmount) > 0
+
+  const saveEditSettlement = () => {
+    if (!canSaveSettlement) return
+    const fields = { date: editDate, from: editFrom, to: editTo, amount: Number(editAmount) }
+    // 履歴シートから記録するため、表示中の月ではなく受け渡しの日付が属する精算期間に入れる
+    if (creatingSettlement) onAddSettlement({ ...fields, periodKey: getPeriodKey(editDate, settlementDay) })
+    else if (editingSettlement) onUpdateSettlement(editingSettlement.id, fields)
+    closeSettlementDialog()
   }
 
   const deleteEditSettlement = () => {
@@ -85,6 +114,27 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
     if (!confirm('この精算履歴を削除しますか？(対象の支出の精算済み状態はそのままです)')) return
     onDeleteSettlement(editingSettlement.id)
     setEditingSettlement(null)
+  }
+
+  const renderSettlementRow = (s: Settlement) => {
+    const [, m, d] = s.date.split('-').map(Number)
+    return (
+      <button
+        key={s.id}
+        onClick={() => openEditSettlement(s)}
+        className="w-full flex items-center gap-3 bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg px-3 py-2.5 transition-colors text-left"
+      >
+        <span className="flex-1 min-w-0">
+          <span className="flex items-center gap-1.5 text-sm font-medium text-gray-700 dark:text-gray-200">
+            <span className="truncate">{s.from}</span>
+            <span className="text-gray-400 dark:text-gray-500 flex-shrink-0">→</span>
+            <span className="truncate">{s.to}</span>
+          </span>
+          <span className="block text-xs text-gray-400 dark:text-gray-500 mt-0.5">{m}/{d}</span>
+        </span>
+        <span className="text-sm font-bold text-gray-800 dark:text-gray-100 flex-shrink-0">¥{s.amount.toLocaleString()}</span>
+      </button>
+    )
   }
 
   const renderRow = (entry: Entry) => {
@@ -164,7 +214,12 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
           <p className="text-xs text-gray-400 dark:text-gray-500 mb-1">未精算の合計</p>
           <p className="text-xl font-bold text-orange-500">¥{unsettledTotal.toLocaleString()}</p>
         </div>
-        <span className="text-3xl">💸</span>
+        <button
+          onClick={() => setShowAllSettlements(true)}
+          className="flex items-center gap-1 text-xs font-medium text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 px-3 py-1.5 rounded-full transition-colors"
+        >
+          🕘 履歴
+        </button>
       </div>
 
       {unsettled.length > 0 ? (
@@ -203,30 +258,6 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
         </div>
       )}
 
-      {periodSettlements.length > 0 && (
-        <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-sm p-4">
-          <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-3">精算履歴</p>
-          <div className="space-y-2">
-            {periodSettlements.map(s => {
-              const [, m, d] = s.date.split('-').map(Number)
-              return (
-                <button
-                  key={s.id}
-                  onClick={() => openEditSettlement(s)}
-                  className="w-full flex items-center gap-2 text-sm px-2 py-1.5 -mx-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors text-left"
-                >
-                  <span className="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">{m}/{d}</span>
-                  <span className="font-medium text-gray-700 dark:text-gray-200 truncate">{s.from}</span>
-                  <span className="text-gray-400 dark:text-gray-500 flex-shrink-0">→</span>
-                  <span className="font-medium text-gray-700 dark:text-gray-200 truncate">{s.to}</span>
-                  <span className="ml-auto font-bold text-gray-800 dark:text-gray-100 flex-shrink-0">¥{s.amount.toLocaleString()}</span>
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
       {periodEntries.length > 0 ? (
         <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-sm overflow-hidden">
           {settled.length > 0 && (
@@ -255,15 +286,53 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
         </div>
       )}
 
-      {/* 精算履歴の編集ダイアログ */}
-      {editingSettlement && (
+      {/* 全期間の精算履歴(行をタップすると上に編集ダイアログが重なる) */}
+      {showAllSettlements && (
         <div
           className="fixed inset-0 bg-black/50 flex items-end justify-center z-30"
-          onClick={e => { if (e.target === e.currentTarget) setEditingSettlement(null) }}
+          onClick={e => { if (e.target === e.currentTarget) setShowAllSettlements(false) }}
         >
           <div className="bg-white dark:bg-gray-900 rounded-t-2xl w-full max-w-lg px-6 pt-5 pb-10 shadow-xl max-h-[85vh] overflow-y-auto">
             <div className="w-10 h-1 bg-gray-200 dark:bg-gray-700 rounded-full mx-auto mb-4" />
-            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-4">精算履歴を編集</p>
+            <div className="flex items-center justify-between mb-4">
+              <p className="text-xs font-semibold text-gray-500 dark:text-gray-400">精算履歴</p>
+              <button
+                onClick={openCreateSettlement}
+                className="text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-950/60 px-2.5 py-1 -my-1 rounded-full transition-colors"
+              >
+                ＋ 記録
+              </button>
+            </div>
+            {settlementsByPeriod.length > 0 ? (
+              <div className="space-y-5">
+                {settlementsByPeriod.map(([key, items]) => {
+                  const [y, m] = key.split('-').map(Number)
+                  return (
+                    <div key={key}>
+                      <p className="text-xs font-semibold text-gray-400 dark:text-gray-500 mb-1.5">{y}年{m}月分</p>
+                      <div className="space-y-2">{items.map(renderSettlementRow)}</div>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-gray-400 dark:text-gray-500">記録はまだありません</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 精算履歴の編集ダイアログ */}
+      {(editingSettlement || creatingSettlement) && (
+        <div
+          className="fixed inset-0 bg-black/50 flex items-end justify-center z-30"
+          onClick={e => { if (e.target === e.currentTarget) closeSettlementDialog() }}
+        >
+          <div className="bg-white dark:bg-gray-900 rounded-t-2xl w-full max-w-lg px-6 pt-5 pb-10 shadow-xl max-h-[85vh] overflow-y-auto">
+            <div className="w-10 h-1 bg-gray-200 dark:bg-gray-700 rounded-full mx-auto mb-4" />
+            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-4">
+              {creatingSettlement ? '受け渡しを記録' : '精算履歴を編集'}
+            </p>
 
             <div className="space-y-4">
               <div className="flex items-center gap-3">
@@ -288,7 +357,7 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
               </div>
 
               <div>
-                <label className="text-sm font-medium text-gray-600 dark:text-gray-300 block mb-2">払った人(from)</label>
+                <label className="text-sm font-medium text-gray-600 dark:text-gray-300 block mb-2">払った人</label>
                 <div className="flex flex-wrap gap-2">
                   {members.map(m => (
                     <button
@@ -308,7 +377,7 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
               </div>
 
               <div>
-                <label className="text-sm font-medium text-gray-600 dark:text-gray-300 block mb-2">受け取った人(to)</label>
+                <label className="text-sm font-medium text-gray-600 dark:text-gray-300 block mb-2">受け取った人</label>
                 <div className="flex flex-wrap gap-2">
                   {members.map(m => (
                     <button
@@ -328,23 +397,29 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
               </div>
             </div>
 
+            {editFrom && editFrom === editTo && (
+              <p className="text-xs text-red-500 mt-3">払った人と受け取った人が同じです</p>
+            )}
+
             <div className="flex items-center gap-3 mt-6">
-              <button
-                onClick={deleteEditSettlement}
-                className="py-3 px-4 rounded-xl text-red-500 font-medium text-sm hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
-              >
-                削除
-              </button>
+              {editingSettlement && (
+                <button
+                  onClick={deleteEditSettlement}
+                  className="py-3 px-4 rounded-xl text-red-500 font-medium text-sm hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+                >
+                  削除
+                </button>
+              )}
               <div className="flex-1 flex gap-3">
                 <button
-                  onClick={() => setEditingSettlement(null)}
+                  onClick={closeSettlementDialog}
                   className="flex-1 py-3 rounded-xl border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 font-medium text-sm hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
                 >
                   キャンセル
                 </button>
                 <button
                   onClick={saveEditSettlement}
-                  disabled={!editDate || !editFrom || !editTo || !editAmount || Number(editAmount) <= 0}
+                  disabled={!canSaveSettlement}
                   className="flex-1 py-3 rounded-xl font-medium text-sm transition-colors text-white bg-blue-500 hover:bg-blue-600 disabled:bg-gray-200 dark:disabled:bg-gray-700 disabled:text-gray-400"
                 >
                   保存

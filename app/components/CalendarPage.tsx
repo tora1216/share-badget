@@ -457,6 +457,11 @@ export default function CalendarPage() {
     if (newSettlements.length > 0) writeGroupData('settlements', [...settlements, ...newSettlements])
   }
 
+  // 割り勘の精算とは別に、手渡しなどのお金の受け渡しを手動で記録する(支出の精算済み状態には影響しない)
+  const addSettlement = (fields: Pick<Settlement, 'date' | 'from' | 'to' | 'amount' | 'periodKey'>) => {
+    writeGroupData('settlements', [...settlements, { id: String(Date.now()), ...fields }])
+  }
+
   // 精算履歴の記録ミスを修正・取り消しできるようにする(対象の支出の精算済み状態には影響しない)
   const updateSettlement = (id: string, fields: Pick<Settlement, 'date' | 'from' | 'to' | 'amount'>) => {
     const updated = settlements.map(s => (s.id === id ? { ...s, ...fields } : s))
@@ -709,9 +714,11 @@ export default function CalendarPage() {
           settlementDay={settlementDay}
           settlements={settlements}
           members={members}
+          myDisplayName={myDisplayName}
           onToggleSettled={toggleEntrySettled}
           onSettlePeriod={settlePeriod}
           onOpenEntry={openEditEntry}
+          onAddSettlement={addSettlement}
           onUpdateSettlement={updateSettlement}
           onDeleteSettlement={deleteSettlement}
         />
