@@ -5,6 +5,7 @@ import { doc, getDoc, setDoc, runTransaction } from 'firebase/firestore'
 import { signOut, type User } from 'firebase/auth'
 import { db, auth } from '../../lib/firebase'
 import { hashPassphrase, generateInviteCode, type RoomMembership } from '../../lib/rooms'
+import { ensureGroupMember, removeGroupMember } from '../../lib/membership'
 import { DEFAULT_CATEGORIES, type Participant } from '../types'
 
 interface Props {
@@ -68,8 +69,11 @@ export default function RoomGate({ currentUser, defaultNickname, onDone, onCance
       const groupId = await hashPassphrase(trimmedPass)
       const metaRef = doc(db, 'groups', groupId, 'data', 'meta')
       const entriesRef = doc(db, 'groups', groupId, 'data', 'entries')
+      // ルームのデータはメンバーしか読めないので、先にメンバー登録してから既存ルームかどうかを確かめる
+      await ensureGroupMember(groupId, trimmedPass, currentUser.uid)
       const metaSnap = await getDoc(metaRef)
       if (metaSnap.exists()) {
+        await removeGroupMember(groupId, currentUser.uid).catch(() => {})
         setError('その合言葉は既に使われています。別の合言葉にするか、招待コードで参加してください。')
         return
       }
@@ -169,6 +173,8 @@ export default function RoomGate({ currentUser, defaultNickname, onDone, onCance
         return
       }
 
+      // 合言葉から作った参加用の鍵でメンバー登録する(ルームのデータを読み書きできるようになる)
+      await ensureGroupMember(groupId, trimmedPass, currentUser.uid)
       const metaSnap = await getDoc(doc(db, 'groups', groupId, 'data', 'meta'))
       const name = (metaSnap.data()?.name as string | undefined) ?? 'ルーム'
       const participant = buildParticipant()

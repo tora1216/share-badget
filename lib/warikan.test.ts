@@ -3,6 +3,8 @@ import {
   splitEqual,
   splitByRatio,
   computeSplits,
+  equalRatios,
+  balanceRatios,
   deriveRatios,
   isUnevenSplit,
   getOrderedSplitShares,
@@ -52,6 +54,36 @@ describe('computeSplits', () => {
   })
   it('参加メンバーがいなければ空', () => {
     expect(computeSplits('equal', 1000, [], {}, {})).toEqual({})
+  })
+})
+
+describe('equalRatios', () => {
+  it('合計100%になるよう均等に分ける', () => {
+    expect(equalRatios(['a', 'b'])).toEqual({ a: 50, b: 50 })
+    expect(equalRatios(['a', 'b', 'c'])).toEqual({ a: 33.3, b: 33.3, c: 33.4 })
+  })
+  it('メンバーがいなければ空', () => {
+    expect(equalRatios([])).toEqual({})
+  })
+})
+
+describe('balanceRatios', () => {
+  it('2人なら、もう1人は100から引いた残り', () => {
+    expect(balanceRatios(['a', 'b'], { a: 50, b: 50 }, 'a', 70)).toEqual({ a: 70, b: 30 })
+  })
+  it('3人以上なら、残りの人へ今の比率の割合で配る', () => {
+    expect(balanceRatios(['a', 'b', 'c'], { a: 20, b: 60, c: 20 }, 'a', 40)).toEqual({ a: 40, b: 45, c: 15 })
+  })
+  it('残りの人が全員0なら均等に配る', () => {
+    expect(balanceRatios(['a', 'b', 'c'], { a: 100, b: 0, c: 0 }, 'a', 50)).toEqual({ a: 50, b: 25, c: 25 })
+  })
+  it('合計は常に100になる', () => {
+    const result = balanceRatios(['a', 'b', 'c'], { a: 33.3, b: 33.3, c: 33.4 }, 'b', 10)
+    expect(Object.values(result).reduce((s, v) => s + v, 0)).toBeCloseTo(100)
+  })
+  it('0〜100の範囲に収める', () => {
+    expect(balanceRatios(['a', 'b'], {}, 'a', 150)).toEqual({ a: 100, b: 0 })
+    expect(balanceRatios(['a', 'b'], {}, 'a', -5)).toEqual({ a: 0, b: 100 })
   })
 })
 

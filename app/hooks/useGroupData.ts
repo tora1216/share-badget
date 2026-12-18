@@ -6,6 +6,8 @@ import type { Entry, Category, Participant, Todo, Settlement, SettleCheckItem } 
 import { DEFAULT_CATEGORIES } from '../types'
 import { db } from '../../lib/firebase'
 import { mergeItems } from '../../lib/mergeItems'
+import { ensureGroupMember } from '../../lib/membership'
+import type { FixedCostSkips } from '../../lib/fixedCost'
 
 // 配列として保存しているドキュメント名と、項目を識別するキー
 type ListDocName = 'entries' | 'settlements' | 'categories' | 'participants' | 'todos' | 'settleChecks'
@@ -22,8 +24,9 @@ const cleanupLegacyEvents = (groupId: string) => {
     .catch(err => console.error('予定データの削除に失敗しました', err))
 }
 
-// ルーム(グループ)の共有データを Firestore からリアルタイムに購読し、書き込み関数とあわせて返す
-export function useGroupData(groupId: string) {
+// ルーム(グループ)の共有データを Firestore からリアルタイムに購読し、書き込み関数とあわせて返す。
+// passphrase はメンバー登録(参加用の鍵の作成)に使う
+export function useGroupData(groupId: string, passphrase: string, uid: string) {
   const [entries, setEntries] = useState<Entry[]>([])
   const [settlements, setSettlements] = useState<Settlement[]>([])
   const [categories, setCategories] = useState<Category[]>(DEFAULT_CATEGORIES)
@@ -33,36 +36,52 @@ export function useGroupData(groupId: string) {
   const [roomName, setRoomName] = useState('')
   const [settlementDay, setSettlementDay] = useState(31)
   const [metaInviteCode, setMetaInviteCode] = useState('')
+  const [fixedCostSkips, setFixedCostSkips] = useState<FixedCostSkips>({})
 
   // 書き込み時の3方向マージの基準にする「最後に受け取った配列」(カテゴリの初期値補完などをする前の生データ)
   const latestRef = useRef<Partial<Record<ListDocName, unknown[]>>>({})
 
   useEffect(() => {
-    if (!groupId) return
+    if (!groupId || !uid) return
     latestRef.current = {}
-    cleanupLegacyEvents(groupId)
     const ref = (name: string) => doc(db, 'groups', groupId, 'data', name)
+    const onError = (name: string) => (err: Error) => console.error(`Firestoreの購読に失敗しました (${name})`, err)
     const listen = <T,>(name: ListDocName, apply: (items: T[] | undefined) => void) =>
       onSnapshot(ref(name), snap => {
         const items = snap.data()?.items as T[] | undefined
         latestRef.current[name] = items ?? []
         apply(items)
+      }, onError(name))
+
+    let cancelled = false
+    let unsubscribers: (() => void)[] = []
+    // データの読み書きにはメンバー登録が必要なので、先に登録を済ませてから購読する。
+    // 登録に失敗しても(新しいセキュリティルールを反映する前など)購読は試みる
+    ensureGroupMember(groupId, passphrase, uid)
+      .catch(err => console.error('ルームのメンバー登録に失敗しました', err))
+      .finally(() => {
+        if (cancelled) return
+        cleanupLegacyEvents(groupId)
+        unsubscribers = [
+          listen<Entry>('entries', items => setEntries(items ?? [])),
+          listen<Settlement>('settlements', items => setSettlements(items ?? [])),
+          listen<Category>('categories', items => setCategories(items && items.length > 0 ? items : DEFAULT_CATEGORIES)),
+          listen<Participant>('participants', items => setParticipants(items ?? [])),
+          listen<Todo>('todos', items => setTodos(items ?? [])),
+          listen<SettleCheckItem>('settleChecks', items => setSettleChecks(items ?? [])),
+          onSnapshot(ref('meta'), snap => {
+            setRoomName((snap.data()?.name as string | undefined) ?? '')
+            setSettlementDay((snap.data()?.settlementDay as number | undefined) ?? 31)
+            setMetaInviteCode((snap.data()?.inviteCode as string | undefined) ?? '')
+            setFixedCostSkips((snap.data()?.fixedCostSkips as FixedCostSkips | undefined) ?? {})
+          }, onError('meta')),
+        ]
       })
-    const unsubscribers = [
-      listen<Entry>('entries', items => setEntries(items ?? [])),
-      listen<Settlement>('settlements', items => setSettlements(items ?? [])),
-      listen<Category>('categories', items => setCategories(items && items.length > 0 ? items : DEFAULT_CATEGORIES)),
-      listen<Participant>('participants', items => setParticipants(items ?? [])),
-      listen<Todo>('todos', items => setTodos(items ?? [])),
-      listen<SettleCheckItem>('settleChecks', items => setSettleChecks(items ?? [])),
-      onSnapshot(ref('meta'), snap => {
-        setRoomName((snap.data()?.name as string | undefined) ?? '')
-        setSettlementDay((snap.data()?.settlementDay as number | undefined) ?? 31)
-        setMetaInviteCode((snap.data()?.inviteCode as string | undefined) ?? '')
-      }),
-    ]
-    return () => unsubscribers.forEach(u => u())
-  }, [groupId])
+    return () => {
+      cancelled = true
+      unsubscribers.forEach(u => u())
+    }
+  }, [groupId, passphrase, uid])
 
   // 配列ドキュメントを書き込む。手元の変更(最後に受け取った配列 → next の差分)だけを、
   // トランザクション内で読んだサーバーの最新の配列に適用するので、同時に書き込んだ他の人の変更が消えない。
@@ -104,11 +123,12 @@ export function useGroupData(groupId: string) {
     setTodos([])
     setSettleChecks([])
     setRoomName('')
+    setFixedCostSkips({})
   }
 
   return {
     entries, settlements, categories, participants, todos, settleChecks,
-    roomName, settlementDay, metaInviteCode,
+    roomName, settlementDay, metaInviteCode, fixedCostSkips,
     writeGroupData, updateMeta, clearGroupData,
   }
 }

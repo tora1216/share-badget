@@ -40,6 +40,45 @@ export function computeSplits(
   return Object.fromEntries(participants.map((m, i) => [m, amounts[i]]))
 }
 
+const round1 = (n: number) => Math.round(n * 10) / 10
+
+// 比率(%)を全員で均等に分ける(小数1桁、端数は最後の人で合計100に合わせる)
+export function equalRatios(participants: string[]): Record<string, number> {
+  if (participants.length === 0) return {}
+  const each = round1(100 / participants.length)
+  const result = Object.fromEntries(participants.map(m => [m, each]))
+  result[participants[participants.length - 1]] = round1(100 - each * (participants.length - 1))
+  return result
+}
+
+// 1人の比率を入力したら、残りの人の比率を自動で調整して合計を100%にする。
+// 残りの人へは今の比率の割合で配り(全員0なら均等)、端数は最後の人で合わせる
+export function balanceRatios(
+  participants: string[],
+  ratios: Record<string, number>,
+  member: string,
+  value: number,
+): Record<string, number> {
+  const v = round1(Math.min(Math.max(value, 0), 100))
+  const others = participants.filter(m => m !== member)
+  const result: Record<string, number> = { [member]: v }
+  if (others.length === 0) return result
+  const rest = 100 - v
+  const weights = others.map(m => ratios[m] ?? 0)
+  const weightSum = weights.reduce((a, b) => a + b, 0)
+  let allocated = 0
+  others.forEach((m, i) => {
+    if (i === others.length - 1) {
+      result[m] = round1(rest - allocated)
+      return
+    }
+    const share = round1(weightSum > 0 ? (rest * weights[i]) / weightSum : rest / others.length)
+    result[m] = share
+    allocated += share
+  })
+  return result
+}
+
 // 比率を保存していなかった頃の支出のために、保存済みの負担額から比率(%、小数1桁)を逆算する
 export function deriveRatios(participants: string[], splits: Record<string, number>): Record<string, number> {
   const total = participants.reduce((s, m) => s + (splits[m] ?? 0), 0)

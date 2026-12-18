@@ -4,6 +4,7 @@ import { useState } from 'react'
 import type { SettleCheckItem } from '../types'
 import { getPeriodKey } from '../../lib/period'
 import { getMemberBadgeClass } from '../../lib/memberColor'
+import { useConfirm } from './ConfirmDialog'
 
 interface Props {
   items: SettleCheckItem[]
@@ -26,6 +27,7 @@ export default function SettleCheckCard({ items, onUpdate, members, myDisplayNam
   const [periodKey, setPeriodKey] = useState(() => getPeriodKey(todayStr, settlementDay))
   const [owner, setOwner] = useState(myDisplayName)
   const [label, setLabel] = useState('')
+  const askConfirm = useConfirm()
 
   const [year, month] = periodKey.split('-').map(Number)
   // 参加中メンバーの順に並べ、ルームを抜けた人の項目も消さずに末尾に出す
@@ -48,8 +50,8 @@ export default function SettleCheckCard({ items, onUpdate, members, myDisplayNam
     setLabel('')
   }
 
-  const remove = (item: SettleCheckItem) => {
-    if (!confirm(`「${item.label}」を削除しますか？`)) return
+  const remove = async (item: SettleCheckItem) => {
+    if (!(await askConfirm({ title: `「${item.label}」を削除しますか？`, confirmLabel: '削除', danger: true }))) return
     onUpdate(items.filter(i => i.id !== item.id))
   }
 

@@ -31,10 +31,14 @@ export interface Entry {
   warikanSplits?: Record<string, number>
   // 割り勘方法が「比率」のときの各メンバーの比率(%)。編集時に入力値を復元するために保存する
   warikanRatios?: Record<string, number>
-  createdBy?: string
+  createdBy?: string // 追加した人の uid(相手が追加した支出に「新着」の印を付けるために使う)
   // 固定費としてマークされた支出が属する「同じ繰り返しのまとまり」のid。新規作成時は自分自身のidを設定し、
   // 別の月へコピーした際はそのまま引き継ぐことで、「もうこの月に追加済みか」を判定できるようにする
   fixedCostId?: string
+  // 固定費の繰り返しの周期(月数)。2なら2か月ごと(水道代など)。未設定は毎月
+  fixedCostCycle?: number
+  // 固定費の金額が毎回変わる(光熱費など)。オンだとコピーしたときに金額未入力で追加される
+  fixedCostVariableAmount?: boolean
 }
 
 // 割り勘の精算記録(誰が誰にいくら払ったかのログ)。期間のまとめて精算から自動生成される

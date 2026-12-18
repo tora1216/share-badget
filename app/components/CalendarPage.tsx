@@ -1,18 +1,23 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { doc, setDoc, getDoc, deleteDoc, onSnapshot } from 'firebase/firestore'
 import { onAuthStateChanged, type User } from 'firebase/auth'
 import type { Entry, Category, Todo, Settlement, SettleCheckItem } from '../types'
+import { DEFAULT_FIXED_CATEGORIES } from '../types'
 import { computeSettlementSummary, isUnevenSplit } from '../../lib/warikan'
 import { getPeriodRange, isInPeriod } from '../../lib/period'
-import { isFixedCostEntry } from '../../lib/fixedCost'
+import { isFixedCostEntry, getFixedCostCopyCandidates, buildFixedCostCopy, monthKeyOf } from '../../lib/fixedCost'
 import { isPendingEntry } from '../../lib/pendingEntry'
+import { getRecordStreak } from '../../lib/streak'
+import { isNewFromOthers, readLastSeen, writeLastSeen } from '../../lib/newEntries'
+import { getBudgetSummary } from '../../lib/budget'
 import { getMemberBadgeClass } from '../../lib/memberColor'
 import { db, auth } from '../../lib/firebase'
 import { generateInviteCode, type UserRooms } from '../../lib/rooms'
-import { getWarikanDefaults, setWarikanDefaults as persistWarikanDefaults, DEFAULT_WARIKAN_DEFAULTS, type WarikanDefaults } from '../../lib/settings'
+import { getWarikanDefaults, setWarikanDefaults as persistWarikanDefaults, type WarikanDefaults } from '../../lib/settings'
 import { useGroupData } from '../hooks/useGroupData'
+import { removeGroupMember } from '../../lib/membership'
 import ManagePage from './ManagePage'
 import ReportPage from './ReportPage'
 import WarikanListPage from './WarikanListPage'
@@ -24,9 +29,14 @@ import LoginPage from './LoginPage'
 import RoomGate from './RoomGate'
 import RoomListModal from './RoomListModal'
 import PendingIcon from './PendingIcon'
+import InfoIcon from './InfoIcon'
 import SplitSharesBadge from './SplitSharesBadge'
 import MonthCalendar, { DAYS_OF_WEEK, type MonthSlide } from './MonthCalendar'
 import EntryDialog, { type EntryDialogRequest } from './EntryDialog'
+import SwipeableRow from './SwipeableRow'
+import SaveToast, { type SaveToastContent } from './SaveToast'
+import BudgetGauge from './BudgetGauge'
+import { useConfirm } from './ConfirmDialog'
 
 type NavTab = 'calendar' | 'manage' | 'report' | 'warikan' | 'todo' | 'menu'
 
@@ -40,15 +50,18 @@ export default function CalendarPage() {
   const [authChecked, setAuthChecked] = useState(false)
   const [userRooms, setUserRooms] = useState<UserRooms | null>(null)
   const [userRoomsChecked, setUserRoomsChecked] = useState(false)
-  const [darkMode, setDarkMode] = useState(false)
-  const [warikanDefaults, setWarikanDefaultsState] = useState<WarikanDefaults>(DEFAULT_WARIKAN_DEFAULTS)
+  // ダークモードと割り勘のデフォルト設定は端末(ユーザー)ごとのローカル設定なので localStorage から読む
+  // (サーバー側の描画ではログイン確認前で何も表示しないため、初期値が端末と異なっても問題ない)
+  const [darkMode, setDarkMode] = useState(() => typeof window !== 'undefined' && localStorage.getItem('share-badget-dark') === 'true')
+  const [warikanDefaults, setWarikanDefaultsState] = useState<WarikanDefaults>(getWarikanDefaults)
 
   const activeGroupId = userRooms?.mainRoomId || ''
+  const activeRoom = userRooms?.rooms.find(r => r.groupId === activeGroupId)
   const {
     entries, settlements, categories, participants, todos, settleChecks,
-    roomName, settlementDay, metaInviteCode,
+    roomName, settlementDay, metaInviteCode, fixedCostSkips,
     writeGroupData, updateMeta, clearGroupData,
-  } = useGroupData(activeGroupId)
+  } = useGroupData(activeGroupId, activeRoom?.passphrase ?? '', authUser?.uid ?? '')
 
   const myDisplayName = participants.find(p => p.uid === authUser?.uid)?.displayName ?? authUser?.displayName ?? ''
   // 割り勘・タスク担当者などの選択肢は「参加中のメンバー」から直接導出する(別リストとして二重管理しない)
@@ -56,10 +69,21 @@ export default function CalendarPage() {
 
   // 日付ごとの明細グループへのスクロール参照
   const groupRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  // ヘッダーの下に固定している「月の切り替え＋カレンダー」(明細へスクロールするときの位置合わせに使う)
+  const calendarStickyRef = useRef<HTMLDivElement>(null)
 
   // 支出の入力画面。開くたびに n を変えて key にし、入力内容を初期化する
   const [dialog, setDialog] = useState<{ request: EntryDialogRequest; n: number } | null>(null)
   const dialogCountRef = useRef(0)
+  // 保存したときの通知(n を key にして、続けて保存したときも演出をやり直す)
+  const [saveToast, setSaveToast] = useState<{ content: SaveToastContent; n: number } | null>(null)
+  // 左スワイプでボタンを出している明細(同時に開くのは1行だけ)
+  const [swipeOpenId, setSwipeOpenId] = useState<string | null>(null)
+  // ホーム画面のショートカットから「支出を追加」で起動したか
+  const [lastSeen, setLastSeen] = useState<{ groupId: string; at: number } | null>(null)
+  const [launchAdd, setLaunchAdd] = useState(
+    () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('action') === 'add',
+  )
 
   const [activeNav, setActiveNav] = useState<NavTab>('calendar')
   const [lastNav, setLastNav] = useState<NavTab>('calendar')
@@ -67,23 +91,13 @@ export default function CalendarPage() {
   const [roomListOpen, setRoomListOpen] = useState(false)
   const [addingRoom, setAddingRoom] = useState(false)
   const [yearMonthPickerOpen, setYearMonthPickerOpen] = useState(false)
+  const askConfirm = useConfirm()
 
   // ダブルクリック検出用
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastClickedDateRef = useRef<string | null>(null)
   // 前後の月へ移動したときのスライド表示用
   const [monthSlide, setMonthSlide] = useState<MonthSlide>({ dir: null, n: 0 })
-
-  // ダークモードは端末ごとの表示設定なので今まで通り localStorage のまま
-  useEffect(() => {
-    const isDark = localStorage.getItem('share-badget-dark') === 'true'
-    setDarkMode(isDark)
-  }, [])
-
-  // 割り勘のデフォルト設定も端末(ユーザー)ごとのローカル設定
-  useEffect(() => {
-    setWarikanDefaultsState(getWarikanDefaults())
-  }, [])
 
   const saveWarikanDefaults = (next: WarikanDefaults) => {
     persistWarikanDefaults(next)
@@ -95,10 +109,9 @@ export default function CalendarPage() {
     const unsubAuth = onAuthStateChanged(auth, user => {
       setAuthUser(user)
       setAuthChecked(true)
-      if (!user) {
-        setUserRooms(null)
-        setUserRoomsChecked(true)
-      }
+      // ログインしたらルーム一覧の読み込み待ちに戻す(ログアウト時は読み込むものが無いので完了扱い)
+      setUserRoomsChecked(!user)
+      if (!user) setUserRooms(null)
     })
     return () => unsubAuth()
   }, [])
@@ -106,7 +119,6 @@ export default function CalendarPage() {
   // ログインしているユーザーが所属しているルーム一覧を購読
   useEffect(() => {
     if (!authUser) return
-    setUserRoomsChecked(false)
     const unsub = onSnapshot(doc(db, 'users', authUser.uid), snap => {
       setUserRooms(snap.exists() ? (snap.data() as UserRooms) : { rooms: [], mainRoomId: '' })
       setUserRoomsChecked(true)
@@ -126,6 +138,9 @@ export default function CalendarPage() {
     const nextMainRoomId = remaining.length > 0 ? remaining[remaining.length - 1].groupId : ''
     setDoc(doc(db, 'users', authUser.uid), { rooms: remaining, mainRoomId: nextMainRoomId })
       .catch(err => console.error('ルームを離れる処理に失敗しました', err))
+    // メンバー登録も消して、離れたルームのデータを読み書きできないようにする
+    removeGroupMember(activeGroupId, authUser.uid)
+      .catch(err => console.error('ルームのメンバー登録の削除に失敗しました', err))
     clearGroupData()
   }
 
@@ -136,10 +151,11 @@ export default function CalendarPage() {
     writeGroupData('participants', participants.map(p => (p.uid === uid ? { ...p, displayName: trimmed } : p)))
   }
 
-  // メニューアイコンの再タップで元のタブへ戻れるよう、メニュー以外にいた時のタブを覚えておく
-  useEffect(() => {
+  // メニューを開く。メニューアイコンの再タップで元のタブへ戻れるよう、開く前にいたタブを覚えておく
+  const openMenu = () => {
     if (activeNav !== 'menu') setLastNav(activeNav)
-  }, [activeNav])
+    setActiveNav('menu')
+  }
 
   const toggleDarkMode = () => {
     const next = !darkMode
@@ -156,6 +172,40 @@ export default function CalendarPage() {
     setDialog({ request: { kind: 'edit', entry }, n: ++dialogCountRef.current })
   }
 
+  // 同じ内容を今日の日付で入力する(毎日のコンビニなど、繰り返しの支出をすぐ入れられるように)
+  const openCopyEntry = (entry: Entry) => {
+    setDialog({ request: { kind: 'copy', entry, date: todayStr }, n: ++dialogCountRef.current })
+  }
+
+  // ホーム画面のショートカット(/?action=add)から起動したら、URLからパラメータを消しておく(再読み込みで再度開かないように)
+  useEffect(() => {
+    if (launchAdd) window.history.replaceState(null, '', window.location.pathname)
+  }, [launchAdd])
+  // メンバー(=ルームのデータ)を読み込めたら、今日の入力画面を開く(描画中に一度だけ state を切り替える)
+  if (launchAdd && participants.length > 0) {
+    setLaunchAdd(false)
+    setActiveNav('calendar')
+    setDialog({ request: { kind: 'new', date: todayStr, fixedCost: false }, n: 0 })
+  }
+
+  // 「新着」の基準にする、前回このルームを開いた時刻。ルームを開いたときに一度だけ読み、
+  // 開いている間は同じ基準のまま印を出し続ける(初めて開いた端末では何も新着にしない)
+  if (activeGroupId && lastSeen?.groupId !== activeGroupId) {
+    setLastSeen({ groupId: activeGroupId, at: readLastSeen(activeGroupId) ?? Number.POSITIVE_INFINITY })
+  }
+  // 次に開いたときの基準として、今回開いた時刻を残す
+  useEffect(() => {
+    if (activeGroupId) writeLastSeen(activeGroupId, Date.now())
+  }, [activeGroupId])
+
+  // 明細のその日の見出しまでスクロールする。固定しているカレンダーの下に見出しが来るよう、カレンダーの高さ分ずらす
+  const scrollToDateGroup = (dateStr: string) => {
+    const target = groupRefs.current[dateStr]
+    if (!target) return
+    const stickyBottom = calendarStickyRef.current?.getBoundingClientRect().bottom ?? 0
+    window.scrollTo({ top: window.scrollY + target.getBoundingClientRect().top - stickyBottom, behavior: 'smooth' })
+  }
+
   // 1クリック → 明細へスクロール、ダブルクリック → 追加ダイアログ
   const handleDayClick = (dateStr: string) => {
     if (lastClickedDateRef.current === dateStr && clickTimerRef.current) {
@@ -169,33 +219,57 @@ export default function CalendarPage() {
       clickTimerRef.current = setTimeout(() => {
         clickTimerRef.current = null
         lastClickedDateRef.current = null
-        groupRefs.current[dateStr]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        scrollToDateGroup(dateStr)
       }, 400)
     }
   }
 
-  // 選んだ固定費の支出を、指定した年月にコピーして追加する。fixedCostIdは引き継ぐので、同じ繰り返しのまとまりとして扱われる
+  // 選んだ固定費の支出を、指定した年月にコピーして追加する。fixedCostIdは引き継ぐので、同じ繰り返しのまとまりとして扱われる。
+  // 金額が毎回変わる固定費は金額未入力で追加される
   const copyFixedCostEntriesToMonth = (sourceEntries: Entry[], year: number, month: number) => {
     if (sourceEntries.length === 0) return
-    const daysInTargetMonth = new Date(year, month + 1, 0).getDate()
-    const newEntries: Entry[] = sourceEntries.map((src, i) => {
-      const day = Math.min(Number(src.date.slice(8, 10)), daysInTargetMonth)
-      const date = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-      return {
-        ...src,
-        id: `${Date.now()}-${i}`,
-        date,
-        warikanSettled: src.warikan ? false : undefined,
-      }
-    })
+    const now = Date.now()
+    const newEntries = sourceEntries.map((src, i) => buildFixedCostCopy(src, year, month, `${now}-${i}`, authUser?.uid))
     writeGroupData('entries', [...entries, ...newEntries])
+  }
+
+  // 先月の固定費のうち、指定した月には追加しないと決めたもの(解約したサブスクなど)を記録する。ルームで共有し、お知らせを出さなくする
+  const skipFixedCosts = (year: number, month: number, seriesIds: string[]) => {
+    if (seriesIds.length === 0) return
+    const key = monthKeyOf(year, month)
+    const merged = Array.from(new Set([...(fixedCostSkips[key] ?? []), ...seriesIds]))
+    updateMeta({ fixedCostSkips: { [key]: merged } }, '固定費の「追加しない」の記録に失敗しました')
   }
 
   // 入力画面からの保存(既存のidなら置き換え、無ければ追加)
   const saveEntry = (entry: Entry) => {
     const exists = entries.some(e => e.id === entry.id)
-    writeGroupData('entries', exists ? entries.map(e => (e.id === entry.id ? entry : e)) : [...entries, entry])
+    const updated = exists ? entries.map(e => (e.id === entry.id ? entry : e)) : [...entries, entry]
+    writeGroupData('entries', updated)
+    showSaveToast(entry, exists, updated)
   }
+
+  // 保存したときのひとこと。今日の分なら「何件目」や「何日連続」を添えて、記録するのを少し楽しくする
+  const showSaveToast = (entry: Entry, isEdit: boolean, updated: Entry[]) => {
+    const emoji = [...categories, ...DEFAULT_FIXED_CATEGORIES].find(c => c.id === entry.categoryId)?.emoji ?? '📌'
+    const amountText = `${entry.amount.toLocaleString()}円 記録しました`
+    let content: SaveToastContent
+    if (isEdit) {
+      content = { emoji, title: '保存しました' }
+    } else if (isPendingEntry(entry)) {
+      content = { emoji, title: 'メモを保存しました', sub: '金額はあとで入力してね' }
+    } else if (entry.date === todayStr) {
+      const records = updated.filter(e => !isFixedCostEntry(e))
+      const streak = getRecordStreak(records.map(e => e.date), todayStr)
+      const todayCount = records.filter(e => e.date === todayStr).length
+      content = { emoji, title: amountText, sub: streak >= 2 ? `${streak}日連続で記録中 🔥` : `今日${todayCount}件目の記録` }
+    } else {
+      const [, m, d] = entry.date.split('-').map(Number)
+      content = { emoji, title: amountText, sub: `${m}月${d}日に追加` }
+    }
+    setSaveToast(prev => ({ content, n: (prev?.n ?? 0) + 1 }))
+  }
+  const hideSaveToast = useCallback(() => setSaveToast(null), [])
 
   const deleteEntry = (id: string) => {
     writeGroupData('entries', entries.filter(e => e.id !== id))
@@ -256,7 +330,13 @@ export default function CalendarPage() {
 
   const regenerateInviteCode = async () => {
     if (!activeGroupId) return
-    if (!confirm('招待コードを再発行しますか？今のコードは無効になります。')) return
+    const ok = await askConfirm({
+      title: '招待コードを再発行しますか？',
+      message: '今のコードは使えなくなります。',
+      confirmLabel: '再発行',
+      danger: true,
+    })
+    if (!ok) return
     try {
       let newCode = ''
       for (let i = 0; i < 5; i++) {
@@ -271,7 +351,7 @@ export default function CalendarPage() {
       if (oldCode) await deleteDoc(doc(db, 'inviteCodes', oldCode)).catch(() => {})
     } catch (err) {
       console.error('招待コードの再発行に失敗しました', err)
-      alert('招待コードの再発行に失敗しました')
+      await askConfirm({ title: '招待コードの再発行に失敗しました', message: '時間をおいてもう一度お試しください。', alertOnly: true })
     }
   }
 
@@ -311,13 +391,22 @@ export default function CalendarPage() {
     .filter(e => isInPeriod(e.date, currentPeriod) && e.type === 'expense')
     .reduce((sum, e) => sum + e.amount, 0)
 
+  // 未精算も「今月の支出」「固定費」と同じ精算期間の分だけを集計する(固定費の割り勘も含む)
   const unsettledTotal = entries
-    .filter(e => e.warikan && !e.warikanSettled)
+    .filter(e => e.warikan && !e.warikanSettled && isInPeriod(e.date, currentPeriod))
     .reduce((sum, e) => sum + e.amount, 0)
 
   const fixedCostTotal = entries
     .filter(e => isFixedCostEntry(e) && e.type === 'expense' && isInPeriod(e.date, currentPeriod))
     .reduce((sum, e) => sum + e.amount, 0)
+
+  const budgetSummary = getBudgetSummary(categories, calendarEntries, currentPeriod, todayStr)
+
+  // 今月を表示中で、先月の固定費をまだ今月に追加していなければお知らせする(押すと固定費の画面へ)
+  const isViewingThisMonth = currentYear === today.getFullYear() && currentMonth === today.getMonth()
+  const pendingFixedCostCount = isViewingThisMonth
+    ? getFixedCostCopyCandidates(entries, currentYear, currentMonth, fixedCostSkips).length
+    : 0
 
   // 月内の明細(日付ごとにグルーピング、新しい日付順)
   const monthEntries = calendarEntries.filter(e => e.date.startsWith(monthPrefix))
@@ -333,7 +422,6 @@ export default function CalendarPage() {
     menu: 'メニュー',
   }
 
-  const activeRoom = userRooms?.rooms.find(r => r.groupId === activeGroupId)
   const displayInviteCode = metaInviteCode || activeRoom?.inviteCode || ''
 
   if (!authChecked) return null
@@ -355,7 +443,7 @@ export default function CalendarPage() {
     <div className="min-h-screen bg-gray-50 dark:bg-black flex flex-col">
       {/* Header */}
       <header className="bg-white/70 dark:bg-black/50 backdrop-blur-xl backdrop-saturate-150 shadow-sm dark:shadow-none dark:border-b dark:border-white/10 px-4 py-3 sticky top-0 z-10 flex items-center justify-between flex-shrink-0">
-        <div className="w-24 flex items-center">
+        <div className="w-10 flex items-center">
           <button
             onClick={() => setRoomListOpen(true)}
             className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 dark:text-gray-400 transition-colors"
@@ -367,20 +455,65 @@ export default function CalendarPage() {
             </svg>
           </button>
         </div>
-        <h1 className="text-xl font-bold text-gray-800 dark:text-gray-100">{navTitle[activeNav]}</h1>
-        <div className="w-24 flex items-center justify-end gap-1">
+        {/* カレンダーでは題名の代わりに月の切り替えを置き、カレンダーの縦幅を節約する */}
+        {activeNav === 'calendar' ? (
+          <div className="flex-1 min-w-0 flex items-center justify-center">
+            <button
+              onClick={prevMonth}
+              className="w-7 h-7 flex-shrink-0 flex items-center justify-center rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 text-2xl leading-none text-gray-600 dark:text-gray-300"
+              aria-label="前の月"
+            >
+              ‹
+            </button>
+            <div className="relative">
+              <button
+                onClick={() => setYearMonthPickerOpen(o => !o)}
+                className="px-2 py-1 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 text-lg font-bold text-gray-800 dark:text-gray-100 whitespace-nowrap transition-colors"
+              >
+                {currentYear}年{currentMonth + 1}月
+              </button>
+              {yearMonthPickerOpen && (
+                <div className="absolute top-full mt-2 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 rounded-2xl shadow-lg px-3 py-2">
+                  <select
+                    value={currentYear}
+                    onChange={e => setCurrentYear(Number(e.target.value))}
+                    className="bg-transparent text-base font-bold text-gray-800 dark:text-gray-100 focus:outline-none"
+                  >
+                    {yearOptions.map(y => (
+                      <option key={y} value={y}>{y}年</option>
+                    ))}
+                  </select>
+                  <select
+                    value={currentMonth}
+                    onChange={e => setCurrentMonth(Number(e.target.value))}
+                    className="bg-transparent text-base font-bold text-gray-800 dark:text-gray-100 focus:outline-none"
+                  >
+                    {Array.from({ length: 12 }, (_, i) => i).map(m => (
+                      <option key={m} value={m}>{m + 1}月</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+            <button
+              onClick={nextMonth}
+              className="w-7 h-7 flex-shrink-0 flex items-center justify-center rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 text-2xl leading-none text-gray-600 dark:text-gray-300"
+              aria-label="次の月"
+            >
+              ›
+            </button>
+          </div>
+        ) : (
+          <h1 className="text-xl font-bold text-gray-800 dark:text-gray-100">{navTitle[activeNav]}</h1>
+        )}
+        {/* 設定はメニューの中にまとめたので、右側はメニューのボタンだけ(左右を同じ幅にして真ん中を中央にそろえる) */}
+        <div className="w-10 flex items-center justify-end">
           <button
-            onClick={() => setSettingsInfoOpen(true)}
-            className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 dark:text-gray-400 transition-colors"
-            aria-label="設定"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
-              <circle cx="12" cy="12" r="3"/>
-            </svg>
-          </button>
-          <button
-            onClick={() => { setDialog(null); setActiveNav(activeNav === 'menu' ? lastNav : 'menu') }}
+            onClick={() => {
+              setDialog(null)
+              if (activeNav === 'menu') setActiveNav(lastNav)
+              else openMenu()
+            }}
             className={`w-10 h-10 flex items-center justify-center rounded-full transition-colors ${
               activeNav === 'menu'
                 ? 'bg-gray-100 dark:bg-gray-800 text-blue-500'
@@ -398,7 +531,8 @@ export default function CalendarPage() {
       </header>
 
       {/* ページコンテンツ */}
-      <main className="flex-1 overflow-y-auto overflow-x-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] relative">
+      {/* overflow-x-clip：横のはみ出しを隠しつつ、スクロール領域を作らない(作るとカレンダーの sticky 固定が効かなくなる) */}
+      <main className="flex-1 overflow-x-clip pb-[calc(4rem+env(safe-area-inset-bottom))] relative">
 
       {activeNav === 'manage' && (
         <ManagePage
@@ -408,6 +542,8 @@ export default function CalendarPage() {
           onOpenEntry={openEditEntry}
           onAddNew={dateStr => openDialog(dateStr, true)}
           onCopyToMonth={copyFixedCostEntriesToMonth}
+          fixedCostSkips={fixedCostSkips}
+          onSkipFixedCosts={skipFixedCosts}
         />
       )}
       {activeNav === 'report' && (
@@ -465,63 +601,28 @@ export default function CalendarPage() {
           photoURL={authUser.photoURL ?? undefined}
           onRenameDisplayName={renameDisplayName}
           onLeaveRoom={leaveRoom}
+          onOpenSettings={() => setSettingsInfoOpen(true)}
           participants={participants}
         />
       </div>
 
       {activeNav === 'calendar' && <>
-      {/* Month navigation */}
-      <div className="flex items-center justify-between px-4 py-1.5 bg-white dark:bg-black border-b border-gray-100 dark:border-gray-800">
+      {/* カレンダーはヘッダーの下に固定し、その下(サマリー・予算・明細)だけをスクロールさせる(月の切り替えはヘッダーにある) */}
+      <div ref={calendarStickyRef} className="sticky top-16 z-[9] bg-white dark:bg-black shadow-sm dark:shadow-none dark:border-b dark:border-gray-800">
+      {/* お知らせはヘッダーとカレンダーの間に出す(固定部分に入れて、スクロールしても見えるようにする) */}
+      {pendingFixedCostCount > 0 && (
         <button
-          onClick={prevMonth}
-          className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 text-2xl text-gray-600 dark:text-gray-300"
+          type="button"
+          onClick={() => setActiveNav('manage')}
+          className="w-full flex items-center gap-2 px-4 py-2 bg-blue-50 dark:bg-blue-950/30 border-b border-blue-100 dark:border-blue-900/50 text-left"
         >
-          ‹
+          <InfoIcon className="text-blue-500" />
+          {/* お知らせ全体がボタン(押すと固定費の画面へ移る) */}
+          <span className="flex-1 min-w-0 truncate text-xs text-blue-700 dark:text-blue-300">
+            先月の固定費が{pendingFixedCostCount}件、まだ追加されていません
+          </span>
         </button>
-        <div className="relative">
-          <button
-            onClick={() => setYearMonthPickerOpen(o => !o)}
-            className="flex items-center gap-1 bg-gray-100 dark:bg-gray-800/70 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-2xl px-3 py-1 text-base font-bold text-gray-800 dark:text-gray-100 transition-colors"
-          >
-            {currentYear}年{currentMonth + 1}月
-          </button>
-          {yearMonthPickerOpen && (
-            <>
-              <div
-                className="fixed inset-0 z-30"
-                onClick={() => setYearMonthPickerOpen(false)}
-              />
-              <div className="absolute top-full mt-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 rounded-2xl shadow-lg px-3 py-2">
-                <select
-                  value={currentYear}
-                  onChange={e => setCurrentYear(Number(e.target.value))}
-                  className="bg-transparent text-base font-bold text-gray-800 dark:text-gray-100 focus:outline-none"
-                >
-                  {yearOptions.map(y => (
-                    <option key={y} value={y}>{y}年</option>
-                  ))}
-                </select>
-                <select
-                  value={currentMonth}
-                  onChange={e => setCurrentMonth(Number(e.target.value))}
-                  className="bg-transparent text-base font-bold text-gray-800 dark:text-gray-100 focus:outline-none"
-                >
-                  {Array.from({ length: 12 }, (_, i) => i).map(m => (
-                    <option key={m} value={m}>{m + 1}月</option>
-                  ))}
-                </select>
-              </div>
-            </>
-          )}
-        </div>
-        <button
-          onClick={nextMonth}
-          className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 text-2xl text-gray-600 dark:text-gray-300"
-        >
-          ›
-        </button>
-      </div>
-
+      )}
       <MonthCalendar
         year={currentYear}
         month={currentMonth}
@@ -532,6 +633,7 @@ export default function CalendarPage() {
         onPrevMonth={prevMonth}
         onNextMonth={nextMonth}
       />
+      </div>
 
       {/* サマリーバー */}
       <div className="grid grid-cols-3 divide-x divide-gray-200 dark:divide-gray-800 bg-gray-50 dark:bg-gray-900/60 border-y border-gray-200 dark:border-gray-800 py-3">
@@ -549,6 +651,9 @@ export default function CalendarPage() {
         </div>
       </div>
 
+      {/* 予算の残り */}
+      <BudgetGauge summary={budgetSummary} />
+
       {/* 月内の明細(日付ごとにグルーピング) */}
       <div className="bg-white dark:bg-black divide-y divide-gray-100 dark:divide-gray-800">
         {groupDates.map(dateStr => {
@@ -558,16 +663,22 @@ export default function CalendarPage() {
           const dowColor = dowIdx === 0 ? 'text-red-500' : dowIdx === 6 ? 'text-blue-500' : 'text-gray-400 dark:text-gray-500'
           const dayEntries = monthEntries.filter(e => e.date === dateStr)
           const dayExpense = dayEntries.filter(e => e.type === 'expense').reduce((s, e) => s + e.amount, 0)
+          const isToday = dateStr === todayStr
 
           return (
             <div key={dateStr} ref={el => { groupRefs.current[dateStr] = el }}>
-              <div className="flex items-center justify-between px-4 py-2 bg-gray-50 dark:bg-gray-900/60">
-                <span className="text-sm font-semibold text-gray-700 dark:text-gray-200">
-                  {y}年{m}月{d}日<span className={`ml-1 font-normal ${dowColor}`}>({dow})</span>
+              {/* 今日の見出しは薄い青で目立たせ、スクロールしても今日の位置がすぐ分かるようにする */}
+              <div className={`flex items-center justify-between px-4 py-2 ${
+                isToday ? 'bg-blue-50 dark:bg-blue-950/40' : 'bg-gray-50 dark:bg-gray-900/60'
+              }`}>
+                <span className={`text-sm font-semibold ${isToday ? 'text-blue-700 dark:text-blue-300' : 'text-gray-700 dark:text-gray-200'}`}>
+                  {/* 年はヘッダーの年月で分かるので省く */}
+                  {isToday && <span className="mr-1.5 text-[10px] font-bold text-white bg-blue-500 px-1.5 py-0.5 rounded-md align-middle">今日</span>}
+                  {m}月{d}日<span className={`ml-1 font-normal ${dowColor}`}>({dow})</span>
                 </span>
                 <span className="flex items-center gap-2">
                   {dayExpense > 0 && (
-                    <span className="text-sm font-semibold text-gray-700 dark:text-gray-200">
+                    <span className="text-sm font-semibold text-gray-700 dark:text-gray-200 tabular-nums">
                       {dayExpense.toLocaleString()}円
                     </span>
                   )}
@@ -586,23 +697,35 @@ export default function CalendarPage() {
               {dayEntries.map(entry => {
                 const cat = categories.find(c => c.id === entry.categoryId)
                 return (
-                  <button
+                  // 左にスワイプすると「コピー」(同じ内容を今日の日付で入力画面に開く)
+                  <SwipeableRow
                     key={entry.id}
+                    open={swipeOpenId === entry.id}
+                    onOpenChange={open => setSwipeOpenId(open ? entry.id : null)}
+                    actionLabel="コピー"
+                    onAction={() => openCopyEntry(entry)}
+                  >
+                  <button
                     onClick={() => openEditEntry(entry)}
                     className="w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-900 text-left"
                   >
-                    <span className="text-xl flex-shrink-0">{cat?.emoji ?? '📌'}</span>
-                    <span className="flex-1 min-w-0 text-sm font-medium text-gray-800 dark:text-gray-100 truncate">
-                      {cat?.name ?? '未分類'}
-                      {entry.memo && <span className="text-gray-400 dark:text-gray-500 font-normal"> ({entry.memo})</span>}
-                      {entry.warikan && entry.paidBy && (
-                        <span className={`ml-1.5 text-xs px-1.5 py-0.5 rounded-md ${getMemberBadgeClass(entry.paidBy, members)}`}>
-                          {entry.paidBy}
-                        </span>
+                    <span className="relative text-xl flex-shrink-0">
+                      {cat?.emoji ?? '📌'}
+                      {/* 前回開いた後に相手が追加した支出には、絵文字の右上に青い点を付ける */}
+                      {lastSeen && isNewFromOthers(entry, authUser.uid, lastSeen.at) && (
+                        <span className="absolute -top-0.5 -right-1 w-2.5 h-2.5 rounded-full bg-blue-500 ring-2 ring-white dark:ring-black" aria-label="新着" />
                       )}
-                      {entry.warikan && entry.warikanSettled && (
-                        <span className="ml-1 text-xs bg-green-100 dark:bg-green-900/40 text-green-600 dark:text-green-400 px-1.5 py-0.5 rounded-md">
-                          精算済
+                    </span>
+                    {/* 何の支出かは、メモがあればメモ、無ければカテゴリ名で出す(カテゴリは絵文字で分かるので重ねて出さない)。
+                        カテゴリ名は長押し・マウスを乗せたときに確認できる */}
+                    <span
+                      className="flex-1 min-w-0 flex items-center gap-1.5 text-sm font-medium text-gray-800 dark:text-gray-100"
+                      title={cat?.name ?? '未分類'}
+                    >
+                      <span className="truncate">{entry.memo || (cat?.name ?? '未分類')}</span>
+                      {entry.warikan && entry.paidBy && (
+                        <span className={`text-xs px-1.5 py-0.5 rounded-md flex-shrink-0 ${getMemberBadgeClass(entry.paidBy, members)}`}>
+                          {entry.paidBy}
                         </span>
                       )}
                     </span>
@@ -614,16 +737,27 @@ export default function CalendarPage() {
                     ) : (
                       // 均等でない割り勘は、金額の下に負担額を2行目として出す(左側の名前欄を圧迫しないように)
                       <span className="flex flex-col items-end flex-shrink-0">
-                        <span className="text-base font-bold text-gray-800 dark:text-gray-100">
-                          {entry.amount.toLocaleString()}円
+                        <span className="flex items-center gap-1.5">
+                          {/* 精算済みは金額の左に緑のチェックマーク(金額は右そろえのまま、桁の位置は変わらない) */}
+                          {entry.warikan && entry.warikanSettled && (
+                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" className="flex-shrink-0" role="img" aria-label="精算済み">
+                              <title>精算済み</title>
+                              <circle cx="12" cy="12" r="11" fill="#22c55e" />
+                              <path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          )}
+                          {/* tabular-nums：数字を等幅にして、上下の行で金額の桁をそろえる */}
+                          <span className="text-base font-bold text-gray-800 dark:text-gray-100 tabular-nums">
+                            {entry.amount.toLocaleString()}円
+                          </span>
                         </span>
                         {isUnevenSplit(entry) && (
-                          <SplitSharesBadge entry={entry} myDisplayName={myDisplayName} className="mt-0.5" />
+                          <SplitSharesBadge entry={entry} myDisplayName={myDisplayName} className="mt-0.5 tabular-nums" />
                         )}
                       </span>
                     )}
-                    <span className="text-gray-300 dark:text-gray-600 flex-shrink-0">›</span>
                   </button>
+                  </SwipeableRow>
                 )
               })}
             </div>
@@ -642,6 +776,12 @@ export default function CalendarPage() {
 
       </main>
 
+      {/* 年月の選択を開いている間、外側を押したら閉じる。ヘッダーは backdrop-filter で fixed の基準になってしまうため、
+          ヘッダーの外に置く(ヘッダーより下、カレンダーより上に重ねる) */}
+      {yearMonthPickerOpen && (
+        <div className="fixed inset-0 z-[9]" onClick={() => setYearMonthPickerOpen(false)} />
+      )}
+
       {/* FAB (カレンダーのみ) */}
       {activeNav === 'calendar' && (
         <button
@@ -653,6 +793,8 @@ export default function CalendarPage() {
         </button>
       )}
 
+      {saveToast && <SaveToast key={saveToast.n} content={saveToast.content} onDone={hideSaveToast} />}
+
       {/* 支出の追加・編集画面 */}
       {dialog && (
         <EntryDialog
@@ -662,11 +804,12 @@ export default function CalendarPage() {
           categories={categories}
           members={members}
           myDisplayName={myDisplayName}
+          myUid={authUser.uid}
           warikanDefaults={warikanDefaults}
           onSave={saveEntry}
           onDelete={deleteEntry}
           onClose={() => setDialog(null)}
-          onOpenSettings={() => setActiveNav('menu')}
+          onOpenSettings={openMenu}
         />
       )}
 

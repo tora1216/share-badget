@@ -9,6 +9,7 @@ import { getPeriodRange, isInPeriod, getPeriodKey } from '../../lib/period'
 import { isPendingEntry } from '../../lib/pendingEntry'
 import { getMemberBadgeClass } from '../../lib/memberColor'
 import PendingIcon from './PendingIcon'
+import { useConfirm } from './ConfirmDialog'
 
 interface Props {
   entries: Entry[]
@@ -30,6 +31,7 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
   const findCategory = (categoryId: string) =>
     categories.find(c => c.id === categoryId) ?? DEFAULT_FIXED_CATEGORIES.find(c => c.id === categoryId)
 
+  const askConfirm = useConfirm()
   const today = new Date()
   const [year, setYear] = useState(today.getFullYear())
   const [month, setMonth] = useState(today.getMonth())
@@ -78,9 +80,14 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
     .sort(([a], [b]) => b.localeCompare(a))
     .map(([key, items]) => [key, items.sort((a, b) => b.date.localeCompare(a.date))] as const)
 
-  const handleSettle = () => {
+  const handleSettle = async () => {
     if (unsettled.length === 0 || hasPending) return
-    if (!confirm(`${year}年${month + 1}月分の未精算(¥${unsettledTotal.toLocaleString()})を精算済みにしますか？`)) return
+    const ok = await askConfirm({
+      title: `${year}年${month + 1}月分を精算済みにしますか？`,
+      message: `未精算 ¥${unsettledTotal.toLocaleString()} をまとめて精算済みにします。`,
+      confirmLabel: '精算済みにする',
+    })
+    if (!ok) return
     onSettlePeriod(period.start, period.end, periodKey)
   }
 
@@ -118,9 +125,15 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
     closeSettlementDialog()
   }
 
-  const deleteEditSettlement = () => {
+  const deleteEditSettlement = async () => {
     if (!editingSettlement) return
-    if (!confirm('この精算履歴を削除しますか？(対象の支出の精算済み状態はそのままです)')) return
+    const ok = await askConfirm({
+      title: 'この精算履歴を削除しますか？',
+      message: '対象の支出の精算済み状態はそのままです。',
+      confirmLabel: '削除',
+      danger: true,
+    })
+    if (!ok) return
     onDeleteSettlement(editingSettlement.id)
     setEditingSettlement(null)
   }
@@ -185,8 +198,8 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
             {entry.amount.toLocaleString()}円
           </span>
           <button
-            onClick={() => {
-              if (!entry.warikanSettled && !confirm('精算済みにしますか？')) return
+            onClick={async () => {
+              if (!entry.warikanSettled && !(await askConfirm({ title: '精算済みにしますか？', confirmLabel: '精算済みにする' }))) return
               onToggleSettled(entry.id)
             }}
             className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold transition-colors ${

@@ -5,6 +5,7 @@ import { signOut } from 'firebase/auth'
 import { auth } from '../../lib/firebase'
 import type { Participant } from '../types'
 import { APP_VERSION, CHANGELOG } from '../../lib/changelog'
+import { useConfirm } from './ConfirmDialog'
 
 interface Props {
   roomName: string
@@ -14,6 +15,7 @@ interface Props {
   photoURL?: string
   onRenameDisplayName: (name: string) => void
   onLeaveRoom: () => void
+  onOpenSettings: () => void // 設定(表示・割り勘・カテゴリ・ルーム設定)の画面を開く
   participants: Participant[]
 }
 
@@ -25,6 +27,7 @@ export default function MenuPage({
   photoURL,
   onRenameDisplayName,
   onLeaveRoom,
+  onOpenSettings,
   participants,
 }: Props) {
   const [showPassphrase, setShowPassphrase] = useState(false)
@@ -32,6 +35,7 @@ export default function MenuPage({
   const [editingName, setEditingName] = useState(false)
   const [nameDraft, setNameDraft] = useState(displayName)
   const [changelogOpen, setChangelogOpen] = useState(true)
+  const askConfirm = useConfirm()
 
   const copyText = async (text: string, which: 'code' | 'pass') => {
     try {
@@ -85,13 +89,32 @@ export default function MenuPage({
 
           <button
             type="button"
-            onClick={() => { if (confirm('ログアウトしますか？')) signOut(auth) }}
+            onClick={async () => {
+              if (await askConfirm({ title: 'ログアウトしますか？', confirmLabel: 'ログアウト' })) signOut(auth)
+            }}
             className="flex-shrink-0 px-3 py-1.5 rounded-full border border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 font-medium text-xs hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
           >
             ログアウト
           </button>
         </div>
       </div>
+
+      {/* 設定(以前はヘッダーの歯車から開いていたもの) */}
+      <button
+        type="button"
+        onClick={onOpenSettings}
+        className="w-full flex items-center gap-3 bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-sm px-4 py-3.5 text-left hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-gray-500 dark:text-gray-400 flex-shrink-0">
+          <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+        <span className="flex-1">
+          <span className="block text-sm font-semibold text-gray-800 dark:text-gray-100">設定</span>
+          <span className="block text-xs text-gray-400 dark:text-gray-500">表示・割り勘・カテゴリ・精算日・ルーム名など</span>
+        </span>
+        <span className="text-gray-300 dark:text-gray-600">›</span>
+      </button>
 
       {/* ルーム情報 */}
       <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-sm p-4 space-y-4">
@@ -163,7 +186,15 @@ export default function MenuPage({
 
         <button
           type="button"
-          onClick={() => { if (confirm('このルームから離れますか？もう一度参加するには招待コードと合言葉が必要です。')) onLeaveRoom() }}
+          onClick={async () => {
+            const ok = await askConfirm({
+              title: 'このルームから離れますか？',
+              message: 'もう一度参加するには招待コードと合言葉が必要です。',
+              confirmLabel: '離れる',
+              danger: true,
+            })
+            if (ok) onLeaveRoom()
+          }}
           className="w-full py-2.5 rounded-xl border border-red-200 dark:border-red-900/60 text-red-500 font-medium text-sm hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
         >
           ルームを離れる

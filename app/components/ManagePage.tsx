@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import type { Entry } from '../types'
 import { DEFAULT_FIXED_CATEGORIES } from '../types'
-import { isFixedCostEntry } from '../../lib/fixedCost'
+import { isFixedCostEntry, getFixedCostCopyCandidates, type FixedCostSkips } from '../../lib/fixedCost'
 import { isPendingEntry } from '../../lib/pendingEntry'
 import { getMemberBadgeClass } from '../../lib/memberColor'
 import { isUnevenSplit } from '../../lib/warikan'
@@ -17,9 +17,11 @@ interface Props {
   onOpenEntry: (entry: Entry) => void
   onAddNew: (dateStr: string) => void
   onCopyToMonth: (sourceEntries: Entry[], year: number, month: number) => void
+  fixedCostSkips: FixedCostSkips
+  onSkipFixedCosts: (year: number, month: number, seriesIds: string[]) => void // この月は追加しないと決めた繰り返しを記録する
 }
 
-export default function ManagePage({ entries, members, myDisplayName, onOpenEntry, onAddNew, onCopyToMonth }: Props) {
+export default function ManagePage({ entries, members, myDisplayName, onOpenEntry, onAddNew, onCopyToMonth, fixedCostSkips, onSkipFixedCosts }: Props) {
   const today = new Date()
   const [year, setYear] = useState(today.getFullYear())
   const [month, setMonth] = useState(today.getMonth())
@@ -43,16 +45,8 @@ export default function ManagePage({ entries, members, myDisplayName, onOpenEntr
 
   const totalExpense = monthEntries.reduce((s, e) => s + e.amount, 0)
 
-  // 先月の固定費をコピー元の候補にする。表示中の月に既に同じ繰り返しがあるものは除く
-  let prevYearForCopy = year
-  let prevMonthIndexForCopy = month - 1
-  if (prevMonthIndexForCopy < 0) { prevMonthIndexForCopy = 11; prevYearForCopy -= 1 }
-  const prevMonthPrefix = `${prevYearForCopy}-${String(prevMonthIndexForCopy + 1).padStart(2, '0')}`
-
-  const monthSeriesIds = new Set(monthEntries.map(e => e.fixedCostId))
-  const copyCandidates = entries
-    .filter(e => isFixedCostEntry(e) && e.type === 'expense' && e.date.startsWith(prevMonthPrefix) && !monthSeriesIds.has(e.fixedCostId))
-    .sort((a, b) => a.date.localeCompare(b.date))
+  // 先月の固定費をコピー元の候補にする。表示中の月に既に同じ繰り返しがあるものと、追加しないと決めたものは除く
+  const copyCandidates = getFixedCostCopyCandidates(entries, year, month, fixedCostSkips)
 
   const openCopyDialog = () => {
     setActionSheetOpen(false)
@@ -69,9 +63,13 @@ export default function ManagePage({ entries, members, myDisplayName, onOpenEntr
     setSelectedIds(prev => (prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]))
   }
 
+  // チェックしたものを追加し、チェックを外したものは「この月は追加しない」として記録する
+  // (解約したサブスクなどのお知らせが出続けないように。翌月以降はコピー元に無いので候補にも出ない)
   const confirmCopy = () => {
     const selected = copyCandidates.filter(e => selectedIds.includes(e.id))
-    onCopyToMonth(selected, year, month)
+    const skipped = copyCandidates.filter(e => !selectedIds.includes(e.id))
+    if (selected.length > 0) onCopyToMonth(selected, year, month)
+    onSkipFixedCosts(year, month, skipped.map(e => e.fixedCostId!))
     setCopyDialogOpen(false)
   }
 
@@ -103,6 +101,24 @@ export default function ManagePage({ entries, members, myDisplayName, onOpenEntr
           <p className="text-base font-bold text-red-500">¥{totalExpense.toLocaleString()}</p>
         </div>
       </div>
+
+      {/* 先月の固定費でこの月にまだ追加していないものがあれば、まとめて追加するボタンを出す(押すと選んで追加する画面が開く) */}
+      {copyCandidates.length > 0 && (
+        <div className="px-4 pt-2">
+          <div className="flex items-center gap-3 bg-blue-50 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/50 rounded-2xl px-4 py-3">
+            <p className="flex-1 text-sm text-blue-700 dark:text-blue-300">
+              先月の固定費が<span className="font-bold">{copyCandidates.length}件</span>まだ追加されていません
+            </p>
+            <button
+              type="button"
+              onClick={openCopyDialog}
+              className="flex-shrink-0 px-3 py-1.5 rounded-full bg-blue-500 hover:bg-blue-600 text-white text-xs font-semibold transition-colors"
+            >
+              まとめて追加
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* リスト */}
       <div className="px-4 pt-2 pb-4">
@@ -213,7 +229,8 @@ export default function ManagePage({ entries, members, myDisplayName, onOpenEntr
         >
           <div className="bg-white dark:bg-gray-900 rounded-t-2xl w-full max-w-lg px-6 pt-5 pb-10 shadow-xl max-h-[85vh] overflow-y-auto">
             <div className="w-10 h-1 bg-gray-200 dark:bg-gray-700 rounded-full mx-auto mb-4" />
-            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-4">{year}年{month + 1}月にコピーする固定費を選択</p>
+            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400">{year}年{month + 1}月にコピーする固定費を選択</p>
+            <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1 mb-4">チェックを外したものは、この月は追加しません(お知らせも消えます)</p>
 
             <div className="space-y-2 mb-6">
               {copyCandidates.map(e => {
@@ -242,9 +259,17 @@ export default function ManagePage({ entries, members, myDisplayName, onOpenEntr
                       {cat?.name ?? '未分類'}
                       {e.memo && <span className="text-gray-400 dark:text-gray-500 font-normal"> ({e.memo})</span>}
                     </span>
-                    <span className="text-sm font-semibold text-gray-800 dark:text-gray-100 flex-shrink-0">
-                      {e.amount.toLocaleString()}円
-                    </span>
+                    {/* 金額が毎回変わるものは金額未入力で追加されるので、先月の金額ではなくその旨を出す */}
+                    {e.fixedCostVariableAmount ? (
+                      <span className="flex items-center gap-1 text-xs font-medium text-red-500 flex-shrink-0">
+                        <PendingIcon />
+                        金額はあとで
+                      </span>
+                    ) : (
+                      <span className="text-sm font-semibold text-gray-800 dark:text-gray-100 flex-shrink-0">
+                        {e.amount.toLocaleString()}円
+                      </span>
+                    )}
                   </button>
                 )
               })}
@@ -259,10 +284,11 @@ export default function ManagePage({ entries, members, myDisplayName, onOpenEntr
               </button>
               <button
                 onClick={confirmCopy}
-                disabled={selectedIds.length === 0}
-                className="flex-1 py-3 rounded-xl font-medium text-sm transition-colors text-white bg-blue-500 hover:bg-blue-600 disabled:bg-gray-200 dark:disabled:bg-gray-700 disabled:text-gray-400"
+                className={`flex-1 py-3 rounded-xl font-medium text-sm transition-colors text-white ${
+                  selectedIds.length > 0 ? 'bg-blue-500 hover:bg-blue-600' : 'bg-gray-500 hover:bg-gray-600'
+                }`}
               >
-                追加({selectedIds.length})
+                {selectedIds.length > 0 ? `追加(${selectedIds.length})` : '今月は追加しない'}
               </button>
             </div>
           </div>

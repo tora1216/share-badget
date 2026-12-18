@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import type { Category } from '../types'
 import type { WarikanDefaults } from '../../lib/settings'
+import { useConfirm } from './ConfirmDialog'
 
 interface Props {
   open: boolean
@@ -37,6 +38,7 @@ export default function SettingsInfoModal({
   inviteCode,
   onRegenerateInviteCode,
 }: Props) {
+  const askConfirm = useConfirm()
   const [newEmoji, setNewEmoji] = useState('')
   const [newName, setNewName] = useState('')
   const [appOpen, setAppOpen] = useState(true)
@@ -67,8 +69,8 @@ export default function SettingsInfoModal({
     setNewEmoji('')
   }
 
-  const deleteCategory = (id: string) => {
-    if (!confirm('このカテゴリを削除しますか？')) return
+  const deleteCategory = async (id: string) => {
+    if (!(await askConfirm({ title: 'このカテゴリを削除しますか？', confirmLabel: '削除', danger: true }))) return
     onUpdateCategories(categories.filter(c => c.id !== id))
   }
 
