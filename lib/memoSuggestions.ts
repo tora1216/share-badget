@@ -8,7 +8,7 @@ const LOOKBACK_DAYS = 183
 // 使った回数が多い順(同数なら最近使った順)に並べる。入力中の文字があればそれを含むものだけに絞り込む
 export function getMemoSuggestions(
   entries: Entry[],
-  { categoryId, fixedCost, query, excludeEntryId, limit = 5 }: {
+  { categoryId, fixedCost, query, excludeEntryId, limit = 3 }: {
     categoryId: string
     fixedCost: boolean
     query: string

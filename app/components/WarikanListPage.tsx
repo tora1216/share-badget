@@ -3,8 +3,12 @@
 import { useState } from 'react'
 import type { Entry, Category, Settlement } from '../types'
 import { DEFAULT_FIXED_CATEGORIES } from '../types'
-import { computeSettlementSummary } from '../../lib/warikan'
+import { computeSettlementSummary, isUnevenSplit } from '../../lib/warikan'
+import SplitSharesBadge from './SplitSharesBadge'
 import { getPeriodRange, isInPeriod, getPeriodKey } from '../../lib/period'
+import { isPendingEntry } from '../../lib/pendingEntry'
+import { getMemberBadgeClass } from '../../lib/memberColor'
+import PendingIcon from './PendingIcon'
 
 interface Props {
   entries: Entry[]
@@ -49,8 +53,13 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
   }
 
   const periodEntries = entries
-    .filter(e => e.warikan && isInPeriod(e.date, period))
+    .filter(e => e.warikan && !isPendingEntry(e) && isInPeriod(e.date, period))
     .sort((a, b) => b.date.localeCompare(a.date))
+  // 金額未入力の事前入力。精算額が確定しないので、これが残っている間は期間の精算をできなくする
+  const pendingEntries = entries
+    .filter(e => e.warikan && isPendingEntry(e) && isInPeriod(e.date, period))
+    .sort((a, b) => b.date.localeCompare(a.date))
+  const hasPending = pendingEntries.length > 0
 
   const settled = periodEntries.filter(e => e.warikanSettled)
   const unsettled = periodEntries.filter(e => !e.warikanSettled)
@@ -70,7 +79,7 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
     .map(([key, items]) => [key, items.sort((a, b) => b.date.localeCompare(a.date))] as const)
 
   const handleSettle = () => {
-    if (unsettled.length === 0) return
+    if (unsettled.length === 0 || hasPending) return
     if (!confirm(`${year}年${month + 1}月分の未精算(¥${unsettledTotal.toLocaleString()})を精算済みにしますか？`)) return
     onSettlePeriod(period.start, period.end, periodKey)
   }
@@ -155,13 +164,22 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
             <span className="flex items-center gap-1.5 mt-0.5">
               <span className="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">{m}/{d}</span>
               {entry.paidBy && (
-                <span className="text-xs bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 px-1.5 py-0.5 rounded-md truncate">
+                <span className={`text-xs px-1.5 py-0.5 rounded-md truncate ${getMemberBadgeClass(entry.paidBy, members)}`}>
                   {entry.paidBy}
                 </span>
+              )}
+              {isUnevenSplit(entry) && (
+                <SplitSharesBadge entry={entry} myDisplayName={myDisplayName} className="flex-shrink-0" />
               )}
             </span>
           </span>
         </button>
+        {isPendingEntry(entry) ? (
+          <span className="flex items-center gap-1 text-xs font-medium text-red-500 flex-shrink-0">
+            <PendingIcon />
+            金額未入力
+          </span>
+        ) : (
         <div className="flex flex-col items-end gap-1 flex-shrink-0">
           <span className="text-sm font-bold text-gray-800 dark:text-gray-100">
             {entry.amount.toLocaleString()}円
@@ -181,6 +199,7 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
             {entry.warikanSettled ? '✓' : '!'}
           </button>
         </div>
+        )}
       </div>
     )
   }
@@ -222,16 +241,28 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
         </button>
       </div>
 
+      {hasPending && (
+        <div className="flex items-start gap-2 bg-red-50 dark:bg-red-950/30 border border-red-100 dark:border-red-900/50 rounded-2xl px-4 py-3">
+          <span className="mt-0.5"><PendingIcon /></span>
+          <p className="text-sm text-red-600 dark:text-red-400">
+            金額未入力の支出が{pendingEntries.length}件あります。金額を入力するまで、この月は精算できません。
+          </p>
+        </div>
+      )}
+
       {unsettled.length > 0 ? (
         <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-sm p-4">
-          <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-3">精算サマリー(タップで精算済みにする)</p>
+          <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-3">
+            {hasPending ? '精算サマリー(金額未入力の分を除く)' : '精算サマリー(タップで精算済みにする)'}
+          </p>
           {transfers.length > 0 ? (
             <div className="space-y-2">
               {transfers.map((t, i) => (
                 <button
                   key={i}
                   onClick={handleSettle}
-                  className="w-full flex items-center gap-2 bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg px-3 py-2.5 transition-colors text-left"
+                  disabled={hasPending}
+                  className="w-full flex items-center gap-2 bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:hover:bg-gray-50 dark:disabled:hover:bg-gray-800 disabled:cursor-not-allowed rounded-lg px-3 py-2.5 transition-colors text-left"
                 >
                   <span className="text-sm font-medium text-gray-700 dark:text-gray-200 truncate">{t.from}</span>
                   <span className="text-gray-400 dark:text-gray-500 flex-shrink-0">→</span>
@@ -245,21 +276,34 @@ export default function WarikanListPage({ entries, categories, settlementDay, se
           ) : (
             <button
               onClick={handleSettle}
-              className="w-full py-2.5 rounded-xl bg-blue-500 hover:bg-blue-600 text-white font-medium text-sm transition-colors"
+              disabled={hasPending}
+              className="w-full py-2.5 rounded-xl bg-blue-500 hover:bg-blue-600 text-white font-medium text-sm transition-colors disabled:bg-gray-200 dark:disabled:bg-gray-700 disabled:text-gray-400"
             >
               未精算(¥{unsettledTotal.toLocaleString()})を精算済みにする
             </button>
           )}
         </div>
-      ) : periodEntries.length > 0 && (
+      ) : periodEntries.length > 0 && !hasPending && (
         <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-sm p-4 flex items-center gap-3">
           <span className="text-2xl flex-shrink-0">🎉</span>
           <p className="text-sm font-semibold text-gray-700 dark:text-gray-200">精算完了！この月の未精算の支出はありません</p>
         </div>
       )}
 
-      {periodEntries.length > 0 ? (
+      {periodEntries.length > 0 || hasPending ? (
         <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-sm overflow-hidden">
+          {/* 金額未入力：タップで編集ダイアログを開いて金額を入力してもらう */}
+          {hasPending && (
+            <div className="bg-red-50/60 dark:bg-red-950/20">
+              <div className="px-4 py-2">
+                <span className="text-xs font-semibold text-red-500">金額未入力(タップして入力)</span>
+              </div>
+              <div className="divide-y divide-gray-50 dark:divide-gray-800">
+                {pendingEntries.map(renderRow)}
+              </div>
+            </div>
+          )}
+
           {settled.length > 0 && (
             <div className="divide-y divide-gray-50 dark:divide-gray-800">
               {settled.map(renderRow)}

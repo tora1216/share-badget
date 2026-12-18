@@ -21,6 +21,49 @@ export function splitByRatio(total: number, ratios: number[]): number[] {
   return result
 }
 
+// 割り勘方法に応じてメンバー別の負担額を計算する。
+// 「金額指定」は手入力なので計算せず、参加メンバー分だけ直前の入力値を引き継ぐ。比率の未入力は50として扱う
+export function computeSplits(
+  method: 'equal' | 'ratio' | 'amount',
+  total: number,
+  participants: string[],
+  ratios: Record<string, number>,
+  prevSplits: Record<string, number>,
+): Record<string, number> {
+  if (method === 'amount') {
+    return Object.fromEntries(participants.map(m => [m, prevSplits[m] ?? 0]))
+  }
+  if (participants.length === 0) return {}
+  const amounts = method === 'equal'
+    ? splitEqual(total, participants.length)
+    : splitByRatio(total, participants.map(m => ratios[m] ?? 50))
+  return Object.fromEntries(participants.map((m, i) => [m, amounts[i]]))
+}
+
+// 比率を保存していなかった頃の支出のために、保存済みの負担額から比率(%、小数1桁)を逆算する
+export function deriveRatios(participants: string[], splits: Record<string, number>): Record<string, number> {
+  const total = participants.reduce((s, m) => s + (splits[m] ?? 0), 0)
+  if (total <= 0) return {}
+  return Object.fromEntries(participants.map(m => [m, Math.round(((splits[m] ?? 0) / total) * 1000) / 10]))
+}
+
+// 割り勘の負担額が均等でないか(比率・金額指定で偏りを付けたもの)。
+// 均等割りでも端数で1円の差は出るので、2円以上の差があるものを「均等でない」とみなす
+export function isUnevenSplit(entry: { warikan?: boolean; warikanSplits?: Record<string, number> }): boolean {
+  if (!entry.warikan || !entry.warikanSplits) return false
+  const shares = Object.values(entry.warikanSplits)
+  if (shares.length < 2) return false
+  return Math.max(...shares) - Math.min(...shares) > 1
+}
+
+// 一覧のラベル用に、各メンバーの負担額を並べる。自分の分を先頭(左)にし、残りは割り勘メンバーの並び順
+export function getOrderedSplitShares(entry: { warikanSplits?: Record<string, number> }, me: string): number[] {
+  const splits = Object.entries(entry.warikanSplits ?? {})
+  const mine = splits.filter(([name]) => name === me)
+  const others = splits.filter(([name]) => name !== me)
+  return [...mine, ...others].map(([, share]) => share)
+}
+
 export interface WarikanEntryLike {
   amount: number
   paidBy?: string

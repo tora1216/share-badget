@@ -31,3 +31,25 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* カレンダーの月切り替え(スワイプ・矢印)時のスライド表示 */
+@keyframes calendar-slide-from-right {
+  from { transform: translateX(24%); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes calendar-slide-from-left {
+  from { transform: translateX(-24%); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+.calendar-slide-next {
+  animation: calendar-slide-from-right 0.22s ease-out;
+}
+.calendar-slide-prev {
+  animation: calendar-slide-from-left 0.22s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .calendar-slide-next,
+  .calendar-slide-prev {
+    animation: none;
+  }
+}

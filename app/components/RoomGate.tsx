@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { doc, getDoc, setDoc } from 'firebase/firestore'
+import { doc, getDoc, setDoc, runTransaction } from 'firebase/firestore'
 import { signOut, type User } from 'firebase/auth'
 import { db, auth } from '../../lib/firebase'
 import { hashPassphrase, generateInviteCode, type RoomMembership } from '../../lib/rooms'
@@ -16,14 +16,17 @@ interface Props {
 
 type Tab = 'create' | 'join'
 
+// 同時に参加した人の分を消さないよう、読み取りと書き込みをトランザクションでまとめる
 async function ensureMembership(groupId: string, participant: Participant) {
   const participantsRef = doc(db, 'groups', groupId, 'data', 'participants')
-  const participantsSnap = await getDoc(participantsRef)
-  const existingParticipants = (participantsSnap.data()?.items as Participant[] | undefined) ?? []
-  const nextParticipants = existingParticipants.some(p => p.uid === participant.uid)
-    ? existingParticipants.map(p => (p.uid === participant.uid ? participant : p))
-    : [...existingParticipants, participant]
-  await setDoc(participantsRef, { items: nextParticipants })
+  await runTransaction(db, async tx => {
+    const participantsSnap = await tx.get(participantsRef)
+    const existingParticipants = (participantsSnap.data()?.items as Participant[] | undefined) ?? []
+    const nextParticipants = existingParticipants.some(p => p.uid === participant.uid)
+      ? existingParticipants.map(p => (p.uid === participant.uid ? participant : p))
+      : [...existingParticipants, participant]
+    tx.set(participantsRef, { items: nextParticipants })
+  })
 }
 
 async function addRoomToUser(uid: string, room: RoomMembership) {
@@ -98,7 +101,6 @@ export default function RoomGate({ currentUser, defaultNickname, onDone, onCance
           setDoc(doc(db, 'groups', groupId, 'data', 'settlements'), { items: [] }),
           setDoc(doc(db, 'groups', groupId, 'data', 'categories'), { items: DEFAULT_CATEGORIES }),
           setDoc(doc(db, 'groups', groupId, 'data', 'participants'), { items: [participant] }),
-          setDoc(doc(db, 'groups', groupId, 'data', 'events'), { items: [] }),
           setDoc(doc(db, 'groups', groupId, 'data', 'todos'), { items: [] }),
         )
       }

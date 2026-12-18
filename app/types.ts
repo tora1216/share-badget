@@ -29,6 +29,8 @@ export interface Entry {
   warikanSettled?: boolean
   warikanSplitMethod?: WarikanSplitMethod
   warikanSplits?: Record<string, number>
+  // 割り勘方法が「比率」のときの各メンバーの比率(%)。編集時に入力値を復元するために保存する
+  warikanRatios?: Record<string, number>
   createdBy?: string
   // 固定費としてマークされた支出が属する「同じ繰り返しのまとまり」のid。新規作成時は自分自身のidを設定し、
   // 別の月へコピーした際はそのまま引き継ぐことで、「もうこの月に追加済みか」を判定できるようにする
@@ -45,25 +47,13 @@ export interface Settlement {
   periodKey: string // YYYY-MM。どの精算期間の分かを表す
 }
 
-export interface CalendarEvent {
+// 精算前に各自が確認する明細(PayPay・クレジットカードなど)。チェックは月(精算期間)ごとに付け直す
+export interface SettleCheckItem {
   id: string
-  date: string // YYYY-MM-DD(開始日)
-  endDate: string // YYYY-MM-DD(終了日、単日の場合は date と同じ)
-  title: string
-  note?: string
-  color: string // 帯の背景色(hex)
+  owner: string // 確認する人(参加中メンバーの表示名)
+  label: string
+  checkedPeriods: string[] // 確認済みにした精算期間("YYYY-MM")
 }
-
-export const EVENT_COLORS: string[] = [
-  '#2dd4bf', // teal
-  '#22c55e', // green
-  '#a16207', // brown
-  '#eab308', // gold
-  '#ec4899', // pink
-  '#ef4444', // red
-  '#3b82f6', // blue
-  '#a855f7', // purple
-]
 
 export interface Todo {
   id: string

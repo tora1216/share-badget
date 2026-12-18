@@ -4,15 +4,22 @@ import { useState } from 'react'
 import type { Entry } from '../types'
 import { DEFAULT_FIXED_CATEGORIES } from '../types'
 import { isFixedCostEntry } from '../../lib/fixedCost'
+import { isPendingEntry } from '../../lib/pendingEntry'
+import { getMemberBadgeClass } from '../../lib/memberColor'
+import { isUnevenSplit } from '../../lib/warikan'
+import PendingIcon from './PendingIcon'
+import SplitSharesBadge from './SplitSharesBadge'
 
 interface Props {
   entries: Entry[]
+  members: string[]
+  myDisplayName: string
   onOpenEntry: (entry: Entry) => void
   onAddNew: (dateStr: string) => void
   onCopyToMonth: (sourceEntries: Entry[], year: number, month: number) => void
 }
 
-export default function ManagePage({ entries, onOpenEntry, onAddNew, onCopyToMonth }: Props) {
+export default function ManagePage({ entries, members, myDisplayName, onOpenEntry, onAddNew, onCopyToMonth }: Props) {
   const today = new Date()
   const [year, setYear] = useState(today.getFullYear())
   const [month, setMonth] = useState(today.getMonth())
@@ -119,14 +126,27 @@ export default function ManagePage({ entries, onOpenEntry, onAddNew, onCopyToMon
                     {cat?.name ?? '未分類'}
                     {entry.memo && <span className="text-gray-400 dark:text-gray-500 font-normal"> ({entry.memo})</span>}
                     {entry.warikan && entry.paidBy && (
-                      <span className="ml-1.5 text-xs bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 px-1.5 py-0.5 rounded-md">
+                      <span className={`ml-1.5 text-xs px-1.5 py-0.5 rounded-md ${getMemberBadgeClass(entry.paidBy, members)}`}>
                         {entry.paidBy}
                       </span>
                     )}
                   </span>
-                  <span className="text-base font-bold text-gray-800 dark:text-gray-100 flex-shrink-0">
-                    {entry.amount.toLocaleString()}円
-                  </span>
+                  {isPendingEntry(entry) ? (
+                    <span className="flex items-center gap-1 text-xs font-medium text-red-500 flex-shrink-0">
+                      <PendingIcon />
+                      金額未入力
+                    </span>
+                  ) : (
+                    // 均等でない割り勘は、金額の下に負担額を2行目として出す(左側の名前欄を圧迫しないように)
+                    <span className="flex flex-col items-end flex-shrink-0">
+                      <span className="text-base font-bold text-gray-800 dark:text-gray-100">
+                        {entry.amount.toLocaleString()}円
+                      </span>
+                      {isUnevenSplit(entry) && (
+                        <SplitSharesBadge entry={entry} myDisplayName={myDisplayName} className="mt-0.5" />
+                      )}
+                    </span>
+                  )}
                   <span className="text-gray-300 dark:text-gray-600 flex-shrink-0">›</span>
                 </button>
               )
