@@ -53,9 +53,16 @@ const firstExpenseCategoryId = (fixedCost: boolean, categories: Category[]) =>
 
 function buildInitialForm(request: EntryDialogRequest, categories: Category[], members: string[], myDisplayName: string, defaults: WarikanDefaults): FormState {
   if (request.kind === 'copy') {
-    // 同じ内容を新しい支出として入れる。日付は指定日にし、精算済みは引き継がない
+    // 同じ内容を新しい支出として入れる。日付は指定日にし、精算済みは引き継がない。
+    // 金額は毎回違うことが多いので空欄にし(負担額も0)、メモ・カテゴリ・割り勘の設定(比率など)だけ引き継ぐ
     const copied = buildInitialForm({ kind: 'edit', entry: request.entry }, categories, members, myDisplayName, defaults)
-    return { ...copied, date: request.date, settled: false }
+    return {
+      ...copied,
+      date: request.date,
+      settled: false,
+      amount: '',
+      splits: Object.fromEntries(copied.participants.map(m => [m, 0])),
+    }
   }
   if (request.kind === 'edit') {
     const e = request.entry

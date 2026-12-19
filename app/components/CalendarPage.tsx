@@ -77,7 +77,7 @@ export default function CalendarPage() {
   const dialogCountRef = useRef(0)
   // 保存したときの通知(n を key にして、続けて保存したときも演出をやり直す)
   const [saveToast, setSaveToast] = useState<{ content: SaveToastContent; n: number } | null>(null)
-  // 左スワイプでボタンを出している明細(同時に開くのは1行だけ)
+  // 右スワイプでボタンを出している明細(同時に開くのは1行だけ)
   const [swipeOpenId, setSwipeOpenId] = useState<string | null>(null)
   // ホーム画面のショートカットから「支出を追加」で起動したか
   const [lastSeen, setLastSeen] = useState<{ groupId: string; at: number } | null>(null)
@@ -697,7 +697,7 @@ export default function CalendarPage() {
               {dayEntries.map(entry => {
                 const cat = categories.find(c => c.id === entry.categoryId)
                 return (
-                  // 左にスワイプすると「コピー」(同じ内容を今日の日付で入力画面に開く)
+                  // 右にスワイプすると「コピー」(同じ内容を今日の日付で入力画面に開く)
                   <SwipeableRow
                     key={entry.id}
                     open={swipeOpenId === entry.id}
